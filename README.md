@@ -14,13 +14,17 @@ xychart-beta horizontal
 
 Leith has the most listings (3,134), but that doesn't explain the gap: at the 10.5% average rate of the other neighbourhoods, it would have about 330 assessments instead of 1,543. The data doesn't say why Leith was assessed more.
 
+## Interactive report
+
+[`report.html`](report.html) covers assessments, ratings, guest scores and prices, with a map and charts you can explore. GitHub shows its source code, so download the file and open it in a browser. It is built from [`report.Rmd`](report.Rmd).
+
 ## Other findings
 
 | Question | Answer |
 |---|---|
 | Which listing with a perfect score of 100 has the most reviews? | [860170](https://www.airbnb.com/rooms/860170) in Old Town, with 612 reviews |
 | Which variables have the most missing values? | `neighbourhood` (17.3%) and `review_scores_rating` (16.4%) |
-| What does a night for four cost in Southside? | 39 to 450, with a mean of 120.33 (118 listings that accommodate exactly four) |
+| What does a night for four cost in Southside? | £39 to £450, with a mean of £120.33 (118 listings that accommodate exactly four) |
 | How many listings have more bathrooms than bedrooms, after rounding bathrooms up? | 963, of which 261 are listed with no bedroom |
 
 ## How it works
@@ -35,12 +39,15 @@ The analysis is in [`edinburgh_airbnb.Rmd`](edinburgh_airbnb.Rmd). It uses:
 
 | File | Rows | Contents |
 |---|---|---|
-| `edibnb.csv` | 13,245 | Price per night, neighbourhood, capacity, rooms, review score and number of reviews for each listing. See the [variable descriptions](https://rstudio-education.github.io/dsbox/reference/edibnb.html). |
+| `edibnb.csv` | 13,245 | Price per night, neighbourhood, capacity, rooms, review score and number of reviews for each listing. See the [variable descriptions](https://tidyverse.github.io/dsbox/reference/edibnb.html). |
 | `council_assessments.csv` | 2,366 | Listing `id`, council rating (`good`, `adequate` or `poor`) and assessment date, from February to September 2022 |
+| `map/edinburgh_map.json` | – | Simplified shapes for the map in the report, made by [`map/prepare_map.R`](map/prepare_map.R) |
+
+The map contains City of Edinburgh Council data, licensed under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/), and data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the Open Database License.
 
 The 2,294 listings without a neighbourhood are left out of the neighbourhood comparison. None of them was assessed.
 
-Both files came with the course assignment, so treat the council figures as exercise data, not an official record.
+Both CSV files came with the course assignment, so treat the council figures as exercise data, not an official record.
 
 ## Run it
 
@@ -50,7 +57,7 @@ You need [R](https://cran.r-project.org/) and [RStudio](https://posit.co/downloa
 install.packages(c("tidyverse", "visdat", "naniar", "rmarkdown"))
 ```
 
-Open `edinburgh_airbnb.Rmd` in RStudio and select **Knit** to build the HTML report.
+Open `edinburgh_airbnb.Rmd` in RStudio and select **Knit** to build the HTML version. Do the same with `report.Rmd` to rebuild the interactive report.
 
 ## About
 
