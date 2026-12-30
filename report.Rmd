@@ -1,0 +1,406 @@
+---
+pagetitle: "Which Edinburgh Airbnbs does the council assess?"
+lang: en
+output:
+  html_document:
+    theme: null
+    highlight: null
+    mathjax: null
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(htmltools)
+
+listings <- read_csv("edibnb.csv")
+council <- read_csv("council_assessments.csv")
+
+all <- listings %>%
+  left_join(council, by = "id") %>%
+  mutate(assessed = !is.na(rating),
+         area = if_else(neighbourhood == "Leith", "Leith", "Everywhere else"))
+known <- all %>% filter(!is.na(neighbourhood))
+
+by_area <- known %>%
+  group_by(neighbourhood) %>%
+  summarise(listings = n(), n_assessed = sum(assessed),
+            share = 100 * mean(assessed),
+            q1 = quantile(price, .25, na.rm = TRUE),
+            q3 = quantile(price, .75, na.rm = TRUE),
+            price = median(price, na.rm = TRUE),
+            score = mean(review_scores_rating, na.rm = TRUE)) %>%
+  arrange(desc(share))
+
+leith <- by_area %>% filter(neighbourhood == "Leith")
+rest <- by_area %>% filter(neighbourhood != "Leith")
+rest_share <- 100 * sum(rest$n_assessed) / sum(rest$listings)
+
+num <- function(x) format(floor(x + 0.5), big.mark = ",", trim = TRUE)
+pct <- function(x, d = 0) paste0(formatC(x, format = "f", digits = d), "%")
+gbp <- function(x) paste0("£", num(x))
+
+# One horizontal bar per row. `tip` is shown on hover and keyboard focus.
+bars <- function(label, value, text, tip, highlight = FALSE, id = NULL) {
+  rows <- pmap(list(label, value / max(value), text, tip, highlight), \(l, p, t, tip, h)
+    div(class = paste("row", if (h) "hl"), tabindex = 0, `data-label` = l, `data-tip` = tip,
+        span(class = "lab", l),
+        span(class = "track", span(class = "bar", style = sprintf("--p:%.4f", p)),
+             span(class = "val", t))))
+  div(class = "chart", id = id, rows)
+}
+
+# Median dot on a line that spans the middle half of the values.
+ranges <- function(label, q1, med, q3, max, ticks, fmt, highlight = FALSE) {
+  pos <- \(x) sprintf("%.2f%%", 100 * x / max)
+  rows <- pmap(list(label, q1, med, q3, highlight), \(l, a, m, b, h)
+    div(class = paste("row", if (h) "hl"), tabindex = 0, `data-label` = l,
+        `data-tip` = paste0("Median ", fmt(m), ", middle half ", fmt(a), " to ", fmt(b)),
+        span(class = "lab", l),
+        span(class = "plot",
+             map(ticks, \(t) span(class = "grid", style = paste0("left:", pos(t)))),
+             span(class = "span", style = paste0("left:", pos(a), ";width:", pos(b - a))),
+             span(class = "dot", style = paste0("left:", pos(m)))),
+        span(class = "end", fmt(m))))
+  axis <- div(class = "row axis", `aria-hidden` = "true", span(class = "lab"),
+              span(class = "plot", map(ticks, \(t) span(class = "tick", style = paste0("left:", pos(t)), fmt(t)))),
+              span(class = "end"))
+  div(class = "chart ranged", rows, axis)
+}
+```
+
+<header>
+<div>
+<h1>Which Edinburgh Airbnbs does the council assess?</h1>
+<p class="author">Arda Kara</p>
+</div>
+<figure>
+<img src="peiheng-yang-wa8U2Y01nmY-unsplash.jpg" width="183" height="275" alt="Stone tenements with red gables on a street in Edinburgh, with people crossing in front">
+<figcaption>Photo: Peiheng Yang, Unsplash</figcaption>
+</figure>
+</header>
+
+<p class="lead">The council assessed <strong>`r pct(leith$share)` of the listings in Leith</strong>, but only `r pct(rest_share)` of those in the rest of the city. That extra attention did not turn up clearly worse homes.</p>
+
+<dl class="facts">
+<div><dt>Airbnb listings</dt><dd>`r num(nrow(all))`</dd></div>
+<div><dt>Assessed by the council</dt><dd>`r num(sum(all$assessed))`</dd></div>
+<div><dt>Rated good</dt><dd>`r pct(100 * mean(council$rating == "good"))`</dd></div>
+<div><dt>Median price per night</dt><dd>`r gbp(median(all$price, na.rm = TRUE))`</dd></div>
+</dl>
+
+## Leith is assessed `r round(leith$share / rest_share, 1)` times as often
+
+Leith has the most listings, so it would have the most assessments in any case. But at the rate of the other neighbourhoods it would have about `r num(leith$listings * rest_share / 100)`, not `r num(leith$n_assessed)`. The other twelve all fall between `r pct(min(rest$share))` and `r pct(max(rest$share))`.
+
+<div class="switch" role="group" aria-label="Measure shown in the chart">
+<button type="button" data-m="share" aria-pressed="true">Share assessed</button>
+<button type="button" data-m="n_assessed" aria-pressed="false">Number assessed</button>
+<button type="button" data-m="listings" aria-pressed="false">All listings</button>
+</div>
+
+```{r coverage}
+bars(by_area$neighbourhood, by_area$share, pct(by_area$share, 1),
+     paste(num(by_area$n_assessed), "of", num(by_area$listings), "listings assessed"),
+     by_area$neighbourhood == "Leith", id = "coverage")
+HTML(paste0('<script type="application/json" id="coverage-data">',
+  jsonlite::toJSON(select(by_area, neighbourhood, share, n_assessed, listings), digits = 2), "</script>"))
+```
+
+### Where those neighbourhoods are
+
+<div class="scale"><span>Share assessed</span><span>0%</span><span class="ramp"></span><span>50%</span></div>
+
+```{r map}
+map <- jsonlite::read_json("map/edinburgh_map.json")
+blue <- \(share) rgb(colorRamp(c("#cce3fd", "#0f4a96"))(share / 50), maxColorValue = 255)
+
+# Small nudges that keep neighbouring labels apart
+nudge <- tribble(~neighbourhood, ~dx, ~dy, "Bruntsfield", -8, 8, "Marchmont", 6, -6, "Leith", 0, 20,
+                 "Haymarket", 0, 8, "West End", 0, -4, "Tollcross", 4, 2, "Morningside", 0, -20)
+hoods <- map_dfr(map$hoods, as_tibble) %>%
+  inner_join(by_area, by = "neighbourhood") %>%
+  left_join(nudge, by = "neighbourhood") %>%
+  mutate(x = x + coalesce(dx, 0), y = y + coalesce(dy, 0),
+         main = neighbourhood %in% c("Leith", "New Town", "Morningside"))
+stopifnot(nrow(hoods) == nrow(by_area))
+
+shape <- \(class, d) tag("path", list(class = class, d = d))
+tag("svg", list(class = "map", viewBox = paste(0, 0, map$width, map$height), role = "group",
+  `aria-label` = "Map of Edinburgh with neighbourhoods coloured by share of listings assessed",
+  shape("park", map$parks),
+  pmap(hoods, \(neighbourhood, d, listings, share, ...)
+    tag("path", list(class = "hood", d = d, fill = blue(share), tabindex = "0", `data-label` = neighbourhood,
+      `data-tip` = paste0(pct(share, 1), " of ", num(listings), " listings assessed")))),
+  tag("g", list(class = "over", `aria-hidden` = "true",
+    shape("water", map$water), shape("river", map$river),
+    shape("minor", map$minor), shape("major", map$major), shape("sea", map$sea),
+    tag("text", list(class = "place", x = 170, y = 60, "Firth of Forth")),
+    tag("text", list(class = "place", x = 535, y = 465, "Holyrood Park")),
+    pmap(hoods, \(neighbourhood, x, y, share, main, ...)
+      tag("text", list(class = paste(if (main) "main", if (share > 25) "on-dark"), x = x, y = y, neighbourhood,
+        tag("tspan", list(class = "share", x = x, dy = "1.15em", pct(share))))))))
+))
+```
+
+<p class="note source">Boundaries are the council's natural neighbourhoods, which may differ from the ones in the Airbnb data. Uncoloured areas are neighbourhoods that the data does not name. Contains City of Edinburgh Council data, licensed under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Coast, parks and roads © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).</p>
+
+## The ratings in Leith are much the same
+
+```{r ratings-data}
+ratings <- known %>%
+  filter(assessed) %>%
+  mutate(rating = factor(rating, c("good", "adequate", "poor"))) %>%
+  count(area, rating) %>%
+  group_by(area) %>%
+  mutate(share = 100 * n / sum(n)) %>%
+  ungroup() %>%
+  arrange(area != "Leith", rating)
+rating_share <- \(a, r) ratings$share[ratings$area == a & ratings$rating == r]
+p_value <- chisq.test(xtabs(n ~ area + rating, ratings))$p.value
+```
+
+If the council were targeting problem homes, Leith should have more poor ratings. It has `r pct(rating_share("Leith", "poor"), 1)`, against `r pct(rating_share("Everywhere else", "poor"), 1)` elsewhere. Slightly fewer are rated good, but a gap this small could be chance (chi-squared test, p = `r round(p_value, 2)`).
+
+```{r ratings}
+stack <- function(a) {
+  r <- filter(ratings, area == a)
+  div(class = "row", span(class = "lab", a),
+      span(class = "stack", pmap(r, \(area, rating, n, share)
+        span(class = paste("seg", rating), style = sprintf("flex-grow:%.3f", share), tabindex = 0,
+             `data-label` = paste0(area, ", ", rating),
+             `data-tip` = paste0(pct(share, 1), " (", num(n), " listings)"),
+             if (share > 10) pct(share)))))
+}
+div(class = "chart",
+    div(class = "legend", map(c("good", "adequate", "poor"), \(r)
+      span(span(class = paste("key", r)), str_to_sentence(r)))),
+    stack("Leith"), stack("Everywhere else"))
+```
+
+## Guests and the council agree
+
+```{r scores-data}
+scores <- all %>%
+  filter(assessed, !is.na(review_scores_rating)) %>%
+  mutate(rating = factor(rating, c("good", "adequate", "poor"))) %>%
+  group_by(rating) %>%
+  summarise(n = n(), q1 = quantile(review_scores_rating, .25),
+            med = median(review_scores_rating),
+            q3 = quantile(review_scores_rating, .75))
+```
+
+Homes that the council rated good have a median guest score of `r scores$med[1]` out of 100. For homes rated poor it is `r scores$med[3]`. Only `r scores$n[3]` poor homes have a guest score, so read that figure as approximate.
+
+<p class="note">Guest review score by council rating. The dot is the median and the line covers the middle half of listings.</p>
+
+```{r scores}
+ranges(str_to_sentence(scores$rating), scores$q1, scores$med, scores$q3,
+       100, seq(0, 100, 25), \(x) as.character(round(x)))
+```
+
+## New Town costs the most, Leith the least
+
+```{r price-data}
+priced <- arrange(by_area, desc(price))
+capacity <- all %>%
+  filter(!is.na(price)) %>%
+  mutate(guests = if_else(accommodates >= 8, "8 or more", as.character(accommodates))) %>%
+  group_by(guests) %>%
+  summarise(n = n(), price = median(price))
+```
+
+The median night costs `r gbp(priced$price[1])` in `r priced$neighbourhood[1]` and `r gbp(tail(priced$price, 1))` in `r tail(priced$neighbourhood, 1)`. Prices overlap a lot within every neighbourhood.
+
+<p class="note">Price per night by neighbourhood. The dot is the median and the line covers the middle half of listings.</p>
+
+```{r price}
+ranges(priced$neighbourhood, priced$q1, priced$price, priced$q3, 175,
+       seq(0, 150, 50), gbp, priced$neighbourhood == "Leith")
+```
+
+Price varies more with size than with location: the median goes from `r gbp(capacity$price[1])` for one guest to `r gbp(tail(capacity$price, 1))` for eight or more.
+
+<p class="note">Median price per night by number of guests</p>
+
+```{r capacity}
+bars(capacity$guests, capacity$price, gbp(capacity$price), paste(num(capacity$n), "listings with a price"))
+```
+
+## All neighbourhoods
+
+Select a column heading to sort.
+
+```{r table}
+cell <- \(x, shown) tags$td(`data-v` = x, shown)
+heads <- c("Neighbourhood", "Listings", "Assessed", "Share assessed", "Median price", "Mean guest score")
+div(class = "scroll", tags$table(id = "areas",
+  tags$thead(tags$tr(map(heads, \(h) tags$th(scope = "col",
+    `aria-sort` = if (h == "Share assessed") "descending" else "none", tags$button(type = "button", h))))),
+  tags$tbody(pmap(by_area, \(neighbourhood, listings, n_assessed, share, q1, q3, price, score)
+    tags$tr(tags$th(scope = "row", `data-v` = neighbourhood, neighbourhood),
+            cell(listings, num(listings)), cell(n_assessed, num(n_assessed)),
+            cell(share, pct(share, 1)), cell(price, gbp(price)),
+            cell(score, formatC(score, format = "f", digits = 1)))))))
+```
+
+## About the data
+
+- The listings were published by [Inside Airbnb](https://insideairbnb.com/) in June 2019 and [modified for teaching](https://tidyverse.github.io/dsbox/reference/edibnb.html).
+- The council file came with a university data science assignment. Treat it as exercise data, not an official record.
+- `r num(sum(is.na(all$neighbourhood)))` listings (`r pct(100 * mean(is.na(all$neighbourhood)))`) have no neighbourhood and are left out of the neighbourhood comparisons. None of them was assessed.
+- `r num(sum(is.na(all$review_scores_rating)))` listings have no guest score and `r num(sum(is.na(all$price)))` have no price.
+- The data shows that Leith was assessed more, not why.
+
+The [code and data](https://github.com/Scubulls/Edinburgh_Airbnb_Statistics) are on GitHub. This page is built from `report.Rmd`.
+
+```{css}
+:root { color-scheme: light dark;
+  --bg:#ffffff; --ink:#191919; --ink2:#666666; --grid:#e7e7e7; --axis:#c2c2c2;
+  --main:#257de0; --quiet:#a9b4c0; --good:#1757ac; --adequate:#338ced; --poor:#84b9f3; --sea:#dbe7ec; --land:#f1f0ec; --park:#dbe8d3; --road:#ffffff; --on-good:#fff; }
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#191919; --ink:#efefef; --ink2:#a6a6a6; --grid:#303030; --axis:#474747;
+  --main:#338ced; --quiet:#5d6872; --good:#84b9f3; --adequate:#338ced; --poor:#1757ac; --sea:#13212a; --land:#2a2a29; --park:#26352a; --road:#4a4a48; --on-good:#0b0b0b; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink);
+  font:1.0625rem/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; }
+body { max-width:48.5rem; margin-inline:auto; padding:4rem 1.25rem 5rem; }
+h1 { font-size:clamp(2rem,6vw,3rem); line-height:1.1; letter-spacing:-.02em; margin:0 0 .75rem; text-wrap:balance; }
+.author { font-weight:400; font-size:1rem; color:var(--ink2); margin:0; }
+header { display:flex; align-items:center; justify-content:space-between; gap:2.5rem; }
+header p, header h1 { margin-bottom:.75rem; }
+figure { margin:0; flex:none; width:183px; }
+figure img { display:block; border-radius:6px; }
+figcaption { color:var(--ink2); font-size:.8rem; line-height:1.4; margin-top:.4rem; }
+h3 { font-size:1.2rem; margin:2.5rem 0 .25rem; } h3 + .note { margin-top:0; }
+.map { display:block; width:100%; height:auto; background:var(--land); border-radius:6px; margin:.75rem 0; }
+.map .river, .map .minor, .map .major { fill:none; } .map path.park { fill:var(--park); } .map path.water, .map path.sea { fill:var(--sea); }
+.map .river { stroke:var(--sea); stroke-width:3; }
+.map .hood { stroke:var(--bg); stroke-width:1.5; }
+.map .minor { stroke:var(--road); stroke-width:1; opacity:.75; } .map .major { stroke:var(--road); stroke-width:2.2; }
+.map .over { pointer-events:none; }
+.map .hood:hover, .map .hood:focus-visible { stroke:var(--ink); stroke-width:3; outline:none; }
+.map text { fill:var(--ink); font-size:14px; font-weight:600; text-anchor:middle;
+  stroke:var(--bg); stroke-width:3.5px; stroke-linejoin:round; paint-order:stroke; }
+.map .on-dark { fill:#fff; stroke:#0f4a96; font-size:18px; }
+.map .share { font-weight:400; } .map .place { fill:var(--ink2); font-weight:400; font-style:italic; stroke:none; }
+.scale { display:flex; align-items:center; gap:.5rem; color:var(--ink2); font-size:.9rem; margin-top:.5rem; }
+.scale span:first-child { margin-right:.5rem; }
+.ramp { width:8rem; height:10px; border-radius:3px; background:linear-gradient(90deg,#cce3fd,#0f4a96); }
+.source { font-size:.85rem; margin:.5rem 0 0; }
+h2 { font-size:1.6rem; line-height:1.25; letter-spacing:-.01em; margin:4rem 0 .75rem; text-wrap:balance; }
+p { margin:0 0 1rem; }
+a { color:inherit; text-underline-offset:.2em; }
+.lead { font-size:1.35rem; line-height:1.5; margin:2rem 0; }
+.note { color:var(--ink2); font-size:.9375rem; margin:1.75rem 0 .5rem; }
+.facts { display:grid; grid-template-columns:repeat(4,1fr); gap:1.25rem; margin:2.5rem 0 0; padding:1.25rem 0;
+  border-block:1px solid var(--grid); }
+.facts div { display:flex; flex-direction:column-reverse; justify-content:flex-end; }
+.facts dt { color:var(--ink2); font-size:.9rem; line-height:1.35; }
+.facts dd { margin:0; font-size:1.75rem; font-weight:600; line-height:1.3; }
+.chart { margin:1rem 0 1.75rem; font-size:.9375rem; }
+.row { display:grid; grid-template-columns:8.5rem 1fr; align-items:center; min-height:2rem; border-radius:4px; }
+.ranged .row { grid-template-columns:8.5rem 1fr 3.5rem; }
+.track { display:flex; align-items:center; gap:.5rem; }
+.bar { height:18px; width:calc((100% - 4rem) * var(--p)); min-width:2px; background:var(--main);
+  border-radius:0 4px 4px 0; transition:width .3s; }
+#coverage .bar { background:var(--quiet); }
+#coverage .hl .bar { background:var(--main); }
+.val, .end, td { font-variant-numeric:tabular-nums; }
+.end { text-align:right; }
+.hl .lab, .hl .val, .hl .end { font-weight:600; }
+.plot { position:relative; height:2rem; }
+.grid { position:absolute; top:0; bottom:0; width:1px; background:var(--grid); }
+.span { position:absolute; top:calc(50% - 1px); height:2px; background:var(--main); }
+.dot { position:absolute; top:50%; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%;
+  background:var(--main); border:2px solid var(--bg); }
+.axis .plot { height:1.5rem; }
+.tick { position:absolute; transform:translateX(-50%); color:var(--ink2); font-size:.85rem; }
+.stack { display:flex; gap:2px; }
+.seg { height:28px; flex:0 1 0; min-width:3px; border-radius:4px; padding-left:.5rem; line-height:28px; font-size:.875rem; }
+.seg.poor { padding:0; }
+.good { background:var(--good); color:var(--on-good); } .adequate { background:var(--adequate); color:#0b0b0b; }
+.poor { background:var(--poor); color:#0b0b0b; }
+.legend { display:flex; gap:1.25rem; margin-bottom:.5rem; color:var(--ink2); }
+.key { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:.4rem; vertical-align:-1px; }
+.switch { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:1.5rem; }
+button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+.switch button { border:1px solid var(--axis); border-radius:6px; padding:.3rem .8rem; font-size:.9375rem; }
+.switch button[aria-pressed=true] { background:var(--ink); border-color:var(--ink); color:var(--bg); }
+.row[tabindex]:hover .bar, .seg:hover { filter:brightness(1.12); }
+:focus-visible { outline:2px solid var(--main); outline-offset:2px; }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; font-size:.9375rem; }
+th, td { padding:.5rem .75rem; text-align:right; border-bottom:1px solid var(--grid); font-weight:400; }
+th:first-child { text-align:left; padding-left:0; white-space:nowrap; }
+thead th { color:var(--ink2); vertical-align:bottom; }
+thead button { text-align:inherit; }
+th[aria-sort=ascending] button, th[aria-sort=descending] button { color:var(--ink); font-weight:600; }
+th[aria-sort=ascending] button::after { content:" ↑"; } th[aria-sort=descending] button::after { content:" ↓"; }
+#tip { position:fixed; z-index:2; pointer-events:none; background:var(--ink); color:var(--bg); border-radius:6px;
+  padding:.4rem .7rem; font-size:.875rem; line-height:1.4; max-width:16rem; margin:0; }
+#tip strong { display:block; } #tip[hidden] { display:none; }
+@media (max-width:600px) { body { padding-top:2rem; } header { flex-direction:column; align-items:flex-start; gap:1.25rem; }
+  .map text, .map .on-dark { font-size:26px; stroke-width:6px; } .map text:not(.main) { display:none; } .facts { grid-template-columns:1fr 1fr; }
+  .row { grid-template-columns:6.5rem 1fr; } .ranged .row { grid-template-columns:6.5rem 1fr 3rem; } }
+@media (prefers-reduced-motion:reduce) { .bar { transition:none; } }
+```
+
+```{js}
+document.addEventListener("DOMContentLoaded", () => {
+  // Tooltip on hover and keyboard focus
+  const tip = document.createElement("div");
+  tip.id = "tip"; tip.hidden = true; tip.setAttribute("role", "tooltip");
+  document.body.append(tip);
+  const show = (el, x, y) => {
+    const strong = document.createElement("strong");
+    strong.textContent = el.dataset.tip;
+    tip.replaceChildren(strong, el.dataset.label);
+    tip.hidden = false;
+    const r = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - r.width - 8)) + "px";
+    tip.style.top = (y + 18 + r.height > innerHeight ? y - r.height - 10 : y + 18) + "px";
+  };
+  document.querySelectorAll("[data-tip]").forEach(el => {
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", el.dataset.label + ": " + el.dataset.tip);
+    el.addEventListener("pointermove", e => show(el, e.clientX, e.clientY));
+    el.addEventListener("click", e => show(el, e.clientX, e.clientY));
+    el.addEventListener("pointerleave", () => tip.hidden = true);
+    el.addEventListener("focus", () => {
+      if (!el.matches(":focus-visible")) return;
+      const r = el.getBoundingClientRect(); show(el, r.left + r.width / 3, r.bottom - 14);
+    });
+    el.addEventListener("blur", () => tip.hidden = true);
+  });
+
+  addEventListener("scroll", () => tip.hidden = true, { passive: true });
+
+  // Switch the measure in the first chart
+  const chart = document.getElementById("coverage");
+  const data = JSON.parse(document.getElementById("coverage-data").textContent);
+  const rows = new Map([...chart.children].map(r => [r.dataset.label, r]));
+  const buttons = document.querySelectorAll(".switch button");
+  buttons.forEach(b => b.addEventListener("click", () => {
+    const m = b.dataset.m, max = Math.max(...data.map(d => d[m]));
+    buttons.forEach(o => o.setAttribute("aria-pressed", o === b));
+    [...data].sort((p, q) => q[m] - p[m]).forEach(d => {
+      const row = rows.get(d.neighbourhood);
+      row.querySelector(".bar").style.setProperty("--p", d[m] / max);
+      row.querySelector(".val").textContent = m === "share" ? d[m].toFixed(1) + "%" : d[m].toLocaleString("en-GB");
+      chart.append(row);
+    });
+  }));
+
+  // Sort the table
+  const table = document.getElementById("areas"), body = table.tBodies[0];
+  table.querySelectorAll("thead th").forEach((th, i) => th.querySelector("button").addEventListener("click", () => {
+    const dir = th.getAttribute("aria-sort") === (i ? "descending" : "ascending") ? (i ? 1 : -1) : (i ? -1 : 1);
+    table.querySelectorAll("thead th").forEach(o => o.setAttribute("aria-sort", "none"));
+    th.setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
+    const v = r => r.cells[i].dataset.v;
+    [...body.rows].sort((a, b) => dir * (i ? v(a) - v(b) : v(a).localeCompare(v(b)))).forEach(r => body.append(r));
+  }));
+});
+```
