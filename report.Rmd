@@ -68,6 +68,35 @@ ranges <- function(label, q1, med, q3, max, ticks, fmt, highlight = FALSE) {
               span(class = "end"))
   div(class = "chart ranged", rows, axis)
 }
+
+# Two dots per row: Leith and everywhere else, both in percent.
+pairs <- function(label, leith, other, tip, max, ticks) {
+  pos <- \(x) sprintf("%.2f%%", 100 * x / max)
+  rows <- pmap(list(label, leith, other, tip), \(l, a, b, t)
+    div(class = "row", tabindex = 0, `data-label` = l, `data-tip` = t,
+        span(class = "lab", l),
+        span(class = "plot",
+             map(ticks, \(t) span(class = "grid", style = paste0("left:", pos(t)))),
+             span(class = "span", style = paste0("left:", pos(min(a, b)), ";width:", pos(abs(a - b)))),
+             span(class = "dot other", style = paste0("left:", pos(b))),
+             span(class = "dot", style = paste0("left:", pos(a)))),
+        span(class = "end", pct(a))))
+  axis <- div(class = "row axis", `aria-hidden` = "true", span(class = "lab"),
+              span(class = "plot", map(ticks, \(t) span(class = "tick", style = paste0("left:", pos(t)), pct(t)))),
+              span(class = "end"))
+  div(class = "chart ranged paired", rows, axis)
+}
+
+# Buttons that show one chart at a time. `charts` is a named list.
+panels <- function(charts, label) {
+  tagList(
+    div(class = "switch", role = "group", `aria-label` = label,
+        imap(unname(charts), \(x, i) tags$button(type = "button", `data-panel` = i,
+          `aria-pressed` = if (i == 1) "true" else "false", names(charts)[i]))),
+    div(class = "panels", imap(unname(charts), \(x, i) div(hidden = if (i > 1) NA, x))))
+}
+area_legend <- div(class = "legend", span(span(class = "key leith"), "Leith"),
+                   span(span(class = "key other"), "Everywhere else"))
 ```
 
 <header>
@@ -145,6 +174,73 @@ tag("svg", list(class = "map", viewBox = paste(0, 0, map$width, map$height), rol
 ```
 
 <p class="note source">Boundaries are the council's natural neighbourhoods, which may differ from the ones in the Airbnb data. Uncoloured areas are neighbourhoods that the data does not name. Contains City of Edinburgh Council data, licensed under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Coast, parks and roads © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).</p>
+
+## Price, size and popularity do not explain the gap
+
+```{r explain-data}
+compared <- known %>%
+  filter(!is.na(price)) %>%
+  mutate(price_band = cut(price, c(-Inf, 49, 74, 99, 149, Inf),
+                          c("Under £50", "£50 to £74", "£75 to £99", "£100 to £149", "£150 or more")),
+         guest_band = cut(accommodates, c(0, 2, 4, 6, Inf), c("1 or 2", "3 or 4", "5 or 6", "7 or more")),
+         review_band = cut(number_of_reviews, c(-Inf, 0, 9, 49, Inf), c("None", "1 to 9", "10 to 49", "50 or more")))
+stopifnot(!anyNA(compared$price_band))
+
+by_band <- function(band) {
+  compared %>%
+    group_by(band = .data[[band]], area) %>%
+    summarise(n = n(), assessed = sum(assessed), .groups = "drop") %>%
+    mutate(share = 100 * assessed / n) %>%
+    pivot_wider(names_from = area, values_from = c(n, assessed, share))
+}
+bands <- list(Price = by_band("price_band"), Guests = by_band("guest_band"), Reviews = by_band("review_band"))
+smallest_gap <- min(map_dbl(bands, \(b) min(b$`share_Leith` / b$`share_Everywhere else`)))
+
+# Share of Leith's own listings that the model expects to be assessed if they were elsewhere
+model <- glm(assessed ~ area + price_band + guest_band + review_band, binomial, compared)
+in_leith <- filter(compared, area == "Leith")
+expected <- 100 * mean(predict(model, mutate(in_leith, area = "Everywhere else"), type = "response"))
+```
+
+Perhaps Leith simply has more of the kind of listing that gets assessed. It does not look that way. In every price, size and review group, listings in Leith were assessed at least `r floor(smallest_gap)` times as often as similar ones elsewhere.
+
+A logistic regression that accounts for all three at once gives the same answer. If the listings in Leith were treated like those in the rest of the city, about `r pct(expected)` would have been assessed. The real figure is `r pct(100 * mean(in_leith$assessed))`.
+
+<p class="note">Share of listings assessed, by type of listing. The number on the right is for Leith.</p>
+
+```{r explain}
+band_chart <- \(b) tagList(area_legend, pairs(as.character(b$band), b$`share_Leith`, b$`share_Everywhere else`,
+  paste0("Leith ", pct(b$`share_Leith`, 1), " of ", num(b$`n_Leith`), ", elsewhere ",
+         pct(b$`share_Everywhere else`, 1), " of ", num(b$`n_Everywhere else`)), 60, seq(0, 60, 20)))
+panels(map(bands, band_chart), "Type of listing shown in the chart")
+```
+
+## Leith came first in every month
+
+```{r months-data}
+months <- known %>%
+  filter(assessed) %>%
+  mutate(month = as.integer(format(parse_date(assessment_date, "%d%b%Y", locale = locale("en")), "%m"))) %>%
+  group_by(month) %>%
+  summarise(n = n(), leith = sum(area == "Leith")) %>%
+  mutate(share = 100 * leith / n)
+stopifnot(!anyNA(months$month), sum(months$n) == sum(all$assessed))
+leith_listings <- 100 * leith$listings / nrow(known)
+```
+
+The assessments ran from `r month.name[min(months$month)]` to `r month.name[max(months$month)]` 2022. Leith has `r pct(leith_listings)` of the listings with a known neighbourhood, but it took between `r pct(min(months$share))` and `r pct(max(months$share))` of the assessments each month. So the focus on Leith was steady, not one short campaign.
+
+<p class="note">Assessments per month. The number inside each column is the share that went to Leith.</p>
+
+```{r months}
+tagList(area_legend, div(class = "columns", pmap(months, \(month, n, leith, share)
+  div(class = "col", tabindex = 0, `data-label` = paste(month.name[month], "2022"),
+      `data-tip` = paste0(num(leith), " in Leith, ", num(n - leith), " elsewhere"),
+      span(class = "total", num(n)),
+      span(class = "part other", style = sprintf("height:%.2frem", 12 * (n - leith) / max(months$n))),
+      span(class = "part leith", style = sprintf("height:%.2frem", 12 * leith / max(months$n)), pct(share)),
+      span(class = "month", month.abb[month])))))
+```
 
 ## The ratings in Leith are much the same
 
@@ -228,6 +324,32 @@ Price varies more with size than with location: the median goes from `r gbp(capa
 bars(capacity$guests, capacity$price, gbp(capacity$price), paste(num(capacity$n), "listings with a price"))
 ```
 
+### Comparing homes of the same size
+
+```{r same-size-data}
+same_size <- function(guests) {
+  known %>%
+    filter(accommodates == guests, !is.na(price)) %>%
+    group_by(neighbourhood) %>%
+    summarise(n = n(), q1 = quantile(price, .25), q3 = quantile(price, .75), price = median(price)) %>%
+    arrange(desc(price), neighbourhood)
+}
+two <- same_size(2)
+four <- same_size(4)
+size_price <- \(d, area) d$price[d$neighbourhood == area]
+extra <- \(d) 100 * (size_price(d, "New Town") / size_price(d, "Leith") - 1)
+```
+
+New Town also has larger homes, which pushes its median up. Among listings for two guests it still costs `r pct(extra(two))` more than Leith: `r gbp(size_price(two, "New Town"))` against `r gbp(size_price(two, "Leith"))`. For four guests the difference is `r pct(extra(four))`: `r gbp(size_price(four, "New Town"))` against `r gbp(size_price(four, "Leith"))`.
+
+<p class="note">Price per night for homes of one size. The dot is the median and the line covers the middle half of listings.</p>
+
+```{r same-size}
+size_chart <- \(d) ranges(d$neighbourhood, d$q1, d$price, d$q3, 175, seq(0, 150, 50), gbp, d$neighbourhood == "Leith")
+stopifnot(max(two$q3, four$q3) <= 175)
+panels(list("Two guests" = size_chart(two), "Four guests" = size_chart(four)), "Number of guests")
+```
+
 ## All neighbourhoods
 
 Select a column heading to sort.
@@ -251,6 +373,7 @@ div(class = "scroll", tags$table(id = "areas",
 - The council file came with a university data science assignment. Treat it as exercise data, not an official record.
 - `r num(sum(is.na(all$neighbourhood)))` listings (`r pct(100 * mean(is.na(all$neighbourhood)))`) have no neighbourhood and are left out of the neighbourhood comparisons. None of them was assessed.
 - `r num(sum(is.na(all$review_scores_rating)))` listings have no guest score and `r num(sum(is.na(all$price)))` have no price.
+- The listings are from 2019 and the assessments from 2022. Prices, sizes and reviews may have changed in between.
 - The data shows that Leith was assessed more, not why.
 
 The [code and data](https://github.com/Scubulls/Edinburgh_Airbnb_Statistics) are on GitHub. This page is built from `report.Rmd`.
@@ -315,6 +438,15 @@ a { color:inherit; text-underline-offset:.2em; }
 .span { position:absolute; top:calc(50% - 1px); height:2px; background:var(--main); }
 .dot { position:absolute; top:50%; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%;
   background:var(--main); border:2px solid var(--bg); }
+.paired .span { background:var(--axis); } .dot.other { background:var(--quiet); }
+.key.leith { background:var(--main); } .key.other { background:var(--quiet); }
+.panels { margin-top:1.25rem; }
+.columns { display:grid; grid-template-columns:repeat(8,1fr); gap:.5rem; align-items:end; max-width:36rem; margin:1rem 0 1.75rem; font-size:.875rem; }
+.col { display:flex; flex-direction:column; align-items:stretch; text-align:center; border-radius:4px; font-variant-numeric:tabular-nums; }
+.col .month, .col .total { color:var(--ink2); }
+.part.other { background:var(--quiet); border-radius:4px 4px 0 0; margin-bottom:2px; }
+.part.leith { background:var(--main); color:#0b0b0b; padding-top:.35rem; }
+.col:hover .part { filter:brightness(1.12); }
 .axis .plot { height:1.5rem; }
 .tick { position:absolute; transform:translateX(-50%); color:var(--ink2); font-size:.85rem; }
 .stack { display:flex; gap:2px; }
@@ -381,7 +513,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const chart = document.getElementById("coverage");
   const data = JSON.parse(document.getElementById("coverage-data").textContent);
   const rows = new Map([...chart.children].map(r => [r.dataset.label, r]));
-  const buttons = document.querySelectorAll(".switch button");
+  const buttons = document.querySelectorAll("[data-m]");
   buttons.forEach(b => b.addEventListener("click", () => {
     const m = b.dataset.m, max = Math.max(...data.map(d => d[m]));
     buttons.forEach(o => o.setAttribute("aria-pressed", o === b));
@@ -392,6 +524,15 @@ document.addEventListener("DOMContentLoaded", () => {
       chart.append(row);
     });
   }));
+
+  // Show one panel at a time
+  document.querySelectorAll(".panels").forEach(box => {
+    const tabs = box.previousElementSibling.querySelectorAll("button");
+    tabs.forEach((b, i) => b.addEventListener("click", () => {
+      tabs.forEach(o => o.setAttribute("aria-pressed", o === b));
+      [...box.children].forEach((p, j) => p.hidden = i !== j);
+    }));
+  });
 
   // Sort the table
   const table = document.getElementById("areas"), body = table.tBodies[0];
